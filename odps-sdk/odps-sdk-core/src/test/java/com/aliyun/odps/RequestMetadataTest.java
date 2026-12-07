@@ -38,7 +38,7 @@ public class RequestMetadataTest {
   static final String PARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
   static final String OTHER = "00-4bf92f3577b34da6a3ce929d0e0e4737-00f067aa0ba902b8-00";
   static final String SUFFIX = "agentic/1 (source=dataworks; agent=dataagent; mode=workflow)";
-  static final String CALL = "x-odps-call-context";
+  static final String CALL = "odps-call-context";
 
   static Odps client() {
     Odps odps = new Odps(new AliyunAccount("dummy-id", "dummy-key"));
@@ -182,30 +182,32 @@ public class RequestMetadataTest {
     Odps odps = client();
     odps.options().setCallContext(Collections.singletonMap("session_id", "new"));
     Map<String, String> raw = new HashMap<>();
-    raw.put("X-ODPS-Call-Context", "raw-old");
+    raw.put("ODPS-Call-Context", "raw-old");
     Request request = odps.getRestClient().buildRequest("/projects/project", "GET", null, raw);
     assertFalse(request.getHeaders().containsKey(CALL));
-    assertFalse(request.getHeaders().containsKey("X-ODPS-Call-Context"));
-    assertEquals("raw-old", raw.get("X-ODPS-Call-Context"));
+    assertFalse(request.getHeaders().containsKey("ODPS-Call-Context"));
+    assertEquals("raw-old", raw.get("ODPS-Call-Context"));
     odps.options().setCallContext(null);
     assertFalse(
         odps.getRestClient()
             .buildRequest("/projects/project", "GET", null, raw)
             .getHeaders()
-            .containsKey("X-ODPS-Call-Context"));
+            .containsKey("ODPS-Call-Context"));
   }
 
   @Test
-  public void businessHeaderIsPresentWhenRequestIsSigned() {
+  public void businessHeaderIsPresentButExcludedFromSignature() {
     Odps odps = client();
     odps.options().setCallContext(Collections.singletonMap("session_id", "signed"));
     Request request = odps.getRestClient().buildRequest("/projects/project", "GET", null, null);
+    assertNotNull(request.getHeaders().get(CALL));
+    assertFalse(request.getHeaders().containsKey("x-odps-call-context"));
     String authorization = request.getHeaders().get(Headers.AUTHORIZATION);
     odps.getAccount().getRequestSigner().sign("/projects/project", request);
     assertEquals(authorization, request.getHeaders().get(Headers.AUTHORIZATION));
     request.setHeader(CALL, "tampered");
     odps.getAccount().getRequestSigner().sign("/projects/project", request);
-    assertNotEquals(authorization, request.getHeaders().get(Headers.AUTHORIZATION));
+    assertEquals(authorization, request.getHeaders().get(Headers.AUTHORIZATION));
   }
 
   @Test
@@ -246,7 +248,7 @@ public class RequestMetadataTest {
   }
 
   @Test
-  public void stsV2V4AndAppAuthenticationSignTheFinalBusinessHeader() {
+  public void stsV2V4AndAppAuthenticationExcludeBusinessHeader() {
     for (String region : new String[] {null, "cn-hangzhou"}) {
       com.aliyun.odps.account.StsAccount account =
           new com.aliyun.odps.account.StsAccount("dummy-id", "dummy-key", "dummy-sts", region);
@@ -268,8 +270,8 @@ public class RequestMetadataTest {
       request.setHeader(CALL, "tampered");
       account.getRequestSigner().sign("/projects/project", request);
       app.getRequestSigner().sign("/projects/project", request);
-      assertNotEquals(authorization, request.getHeaders().get(Headers.AUTHORIZATION));
-      assertNotEquals(appAuthorization, request.getHeaders().get(Headers.APP_AUTHENTICATION));
+      assertEquals(authorization, request.getHeaders().get(Headers.AUTHORIZATION));
+      assertEquals(appAuthorization, request.getHeaders().get(Headers.APP_AUTHENTICATION));
     }
   }
 
