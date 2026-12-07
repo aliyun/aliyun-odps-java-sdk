@@ -1,6 +1,8 @@
 # Changelog
 ## [Unreleased]
 
+- Send business call context in `odps-call-context` for REST, Tunnel data requests, and Storage API, including Table API callers. The previous SDK-generated `x-odps-call-context` header is replaced. User-Agent suffixes and W3C trace headers retain their configured values. [Agent call context guide](docs/docs/operations/agent-trace.md)
+
 ## [0.62.0-public] - 2026-11-24
 
 ### Storage API and Table API

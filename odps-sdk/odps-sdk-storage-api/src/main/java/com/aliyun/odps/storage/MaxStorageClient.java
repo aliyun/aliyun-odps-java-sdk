@@ -378,6 +378,11 @@ public class MaxStorageClient implements AutoCloseable {
       return this;
     }
 
+    public Builder callContextJson(String json) {
+      this.requestTrace = requestTrace.withCallContextJson(json);
+      return this;
+    }
+
     /** Replaces both trace headers; null or empty values omit the corresponding header. */
     public Builder traceContext(String traceparent, String tracestate) {
       this.requestTrace = requestTrace.withTrace(traceparent, tracestate);

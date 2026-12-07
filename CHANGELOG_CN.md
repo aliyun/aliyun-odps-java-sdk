@@ -1,6 +1,8 @@
 # 更新日志
 ## [Unreleased]
 
+- REST、Tunnel 数据请求和 Storage API（含 Table API 调用）使用 `odps-call-context` 发送业务上下文，替换 SDK 原先生成的 `x-odps-call-context`。User-Agent 后缀和 W3C Trace 头继续按配置透传。[Agent 调用上下文指南](docs/docs/operations/agent-trace.md)
+
 ## [0.62.0-public] - 2026-11-24
 
 ### Storage API 与 Table API

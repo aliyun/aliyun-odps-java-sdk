@@ -238,6 +238,11 @@ public class EnvironmentSettings {
             return this;
         }
 
+        public Builder withCallContextJson(String json) {
+            this.requestTrace = requestTrace.withCallContextJson(json);
+            return this;
+        }
+
         /** Replaces both trace headers; null or empty values omit the corresponding header. */
         public Builder withTraceContext(String traceparent, String tracestate) {
             this.requestTrace = requestTrace.withTrace(traceparent, tracestate);
