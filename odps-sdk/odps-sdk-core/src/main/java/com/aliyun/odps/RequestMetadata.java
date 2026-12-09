@@ -23,7 +23,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.aliyun.odps.tracing.RequestTrace;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,7 +55,8 @@ public final class RequestMetadata {
     this.parent = parent;
     this.state = state;
     this.managed = managed;
-    this.storageTrace = RequestTrace.of(suffix, parent, state, (managed & TRACE) != 0);
+    this.storageTrace = RequestTrace.of(suffix, call, parent, state,
+        (managed & CALL) != 0, (managed & TRACE) != 0);
   }
 
   private static class Environment {
@@ -85,7 +85,7 @@ public final class RequestMetadata {
     return options == null ? EMPTY : options.requestMetadata;
   }
 
-  /** Internal: retain the UA and trace groups while excluding the Tunnel-incompatible call header. */
+  /** Internal: capture request metadata for clients without an Odps instance. */
   public RequestTrace forStorage() {
     return storageTrace;
   }
@@ -128,58 +128,7 @@ public final class RequestMetadata {
   /** Internal: apply only before signing, without mutating caller-owned raw header maps. */
   public void apply(
       Map<String, String> output, Map<String, String> defaults, Map<String, String> supplied) {
-    applyGroup(
-        output,
-        defaults,
-        supplied,
-        CALL,
-        new String[] {"x-odps-call-context"},
-        new String[] {call});
     storageTrace.apply(output, defaults, supplied);
-  }
-
-  private void applyGroup(
-      Map<String, String> output,
-      Map<String, String> defaults,
-      Map<String, String> supplied,
-      int flag,
-      String[] names,
-      String[] values) {
-    boolean conflict = false;
-    for (String name : names) {
-      int count = count(defaults, name) + count(supplied, name);
-      conflict |= count > 1 || ((managed & flag) != 0 && count > 0);
-    }
-    if (conflict || (managed & flag) != 0) {
-      for (String key : new ArrayList<>(output.keySet())) {
-        for (String name : names) {
-          if (name.equalsIgnoreCase(key)) {
-            output.remove(key);
-          }
-        }
-      }
-      if (conflict) {
-        diagnose("header_conflict");
-      } else {
-        for (int i = 0; i < names.length; i++) {
-          if (values[i] != null) {
-            output.put(names[i], values[i]);
-          }
-        }
-      }
-    }
-  }
-
-  private static int count(Map<String, String> headers, String name) {
-    int count = 0;
-    if (headers != null) {
-      for (String key : headers.keySet()) {
-        if (name.equalsIgnoreCase(key)) {
-          count++;
-        }
-      }
-    }
-    return count;
   }
 
   private static String absent(String value) {

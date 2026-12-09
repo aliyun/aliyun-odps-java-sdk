@@ -59,6 +59,11 @@ public class StorageAgentTraceTableApiTest {
     server.shutdown();
   }
 
+  private static String encode(String value) {
+    return java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
   private EnvironmentSettings.Builder settings() {
     String url = server.url("/").toString();
     return EnvironmentSettings.newBuilder().inRemoteMode()
@@ -70,7 +75,8 @@ public class StorageAgentTraceTableApiTest {
   @Test
   public void tableApiV1AppliesOptionsBeforeSigningAndSupportsClear() {
     EnvironmentSettings settings = settings().withUserAgentSuffix("table-agent/1")
-        .withTraceContext("table-parent", "table-state").build();
+        .withTraceContext("table-parent", "table-state").withCallContextJson("table-context")
+        .build();
     Map<String, String> headers = ExecutionEnvironment.create(settings)
         .createHttpClient("project").buildRequest("/projects/project", "GET", null, null)
         .getHeaders();
@@ -79,15 +85,24 @@ public class StorageAgentTraceTableApiTest {
     assertTrue(headers.get(Headers.USER_AGENT).endsWith(" table-agent/1"));
     assertTrue(headers.get(Headers.ODPS_USER_AGENT).endsWith(" table-agent/1"));
     assertNotNull(headers.get(Headers.AUTHORIZATION));
+    assertEquals(encode("table-context"), headers.get("odps-call-context"));
     assertFalse(headers.containsKey("x-odps-call-context"));
 
-    EnvironmentSettings cleared =
-        settings().withUserAgentSuffix(null).withTraceContext(null).build();
+    Map<String, String> controlHeaders = ExecutionEnvironment.create(settings).createOdpsClient()
+        .getRestClient().buildRequest("/projects/project", "GET", null, null).getHeaders();
+    assertEquals(encode("table-context"), controlHeaders.get("odps-call-context"));
+
+    EnvironmentSettings cleared = settings().withUserAgentSuffix(null).withTraceContext(null)
+        .withCallContextJson("table-context").withCallContextJson(null).build();
     headers = ExecutionEnvironment.create(cleared).createHttpClient("project")
         .buildRequest("/projects/project", "GET", null, null).getHeaders();
     assertFalse(headers.containsKey("traceparent"));
     assertFalse(headers.containsKey("tracestate"));
+    assertFalse(headers.containsKey("odps-call-context"));
     assertFalse(headers.get(Headers.USER_AGENT).contains("table-agent/1"));
+    controlHeaders = ExecutionEnvironment.create(cleared).createOdpsClient().getRestClient()
+        .buildRequest("/projects/project", "GET", null, null).getHeaders();
+    assertFalse(controlHeaders.containsKey("odps-call-context"));
   }
 
   @Test
@@ -95,7 +110,8 @@ public class StorageAgentTraceTableApiTest {
     server.enqueue(new MockResponse().setResponseCode(400)
         .setBody("{\"Code\":\"Probe\",\"Message\":\"expected\"}"));
     EnvironmentSettings settings = settings().withUserAgentSuffix("table-agent/1")
-        .withTraceContext("table-parent", "table-state").build();
+        .withTraceContext("table-parent", "table-state").withCallContextJson("table-context")
+        .build();
     try (V2ClientHolder holder = new V2ClientHolder(table, settings)) {
       try {
         holder.stub().preview(table, null, null, 1);
@@ -109,11 +125,12 @@ public class StorageAgentTraceTableApiTest {
     assertEquals("table-parent", request.getHeader("traceparent"));
     assertEquals("table-state", request.getHeader("tracestate"));
     assertTrue(request.getHeader("User-Agent").endsWith(" table-agent/1"));
+    assertEquals(encode("table-context"), request.getHeader("odps-call-context"));
     assertNull(request.getHeader("x-odps-call-context"));
   }
 
   @Test
-  public void odpsConstructedStorageClientInheritsOptionsWithoutCallContext() throws Exception {
+  public void odpsConstructedStorageClientInheritsOptionsWithCallContext() throws Exception {
     server.enqueue(new MockResponse().setResponseCode(400)
         .setBody("{\"Code\":\"Probe\",\"Message\":\"expected\"}"));
     String url = server.url("/").toString();
@@ -136,6 +153,7 @@ public class StorageAgentTraceTableApiTest {
     assertEquals("odps-parent", request.getHeader("traceparent"));
     assertEquals("odps-state", request.getHeader("tracestate"));
     assertTrue(request.getHeader("User-Agent").endsWith(" odps-agent/1"));
+    assertEquals(encode("business-context"), request.getHeader("odps-call-context"));
     assertNull(request.getHeader("x-odps-call-context"));
   }
 }

@@ -137,10 +137,7 @@ public class Configuration extends GeneralConfiguration {
 
   public RestClient newRestClient(String projectName) throws TunnelException {
 
-    Odps tunnelOdps = odps.clone();
-    // Older Tunnel endpoints omit this header when verifying the request signature.
-    tunnelOdps.options().setCallContextJson(null);
-    RestClient odpsServiceClient = tunnelOdps.getRestClient();
+    RestClient odpsServiceClient = odps.clone().getRestClient();
 
     odpsServiceClient.setReadTimeout(getSocketTimeout());
     odpsServiceClient.setConnectTimeout(getSocketConnectTimeout());
