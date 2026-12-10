@@ -90,11 +90,18 @@ class StorageAgentTraceTest {
         .credentialsProvider(StaticCredentialProvider.of("test-ak", "test-sk"));
   }
 
-  private void assertTrace(Headers headers, String suffix, String parent, String state) {
+  private static String encode(String value) {
+    return java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private void assertTrace(Headers headers, String suffix, String parent, String state,
+                           String call) {
     assertNotNull(headers);
     assertEquals(parent, headers.getFirst("traceparent"));
     assertEquals(state, headers.getFirst("tracestate"));
     assertTrue(headers.getFirst("User-Agent").endsWith(" " + suffix));
+    assertEquals(call, headers.getFirst("odps-call-context"));
     assertNull(headers.getFirst("x-odps-call-context"));
     assertNotNull(headers.getFirst("Authorization"));
   }
@@ -103,23 +110,27 @@ class StorageAgentTraceTest {
   void publicClientPropagatesReadWriteAndPreviewAndCanClearValues() throws Exception {
     TableIdentifier table = TableIdentifier.of("p", "default", "t");
     try (MaxStorageClient client = builder().userAgent("application")
-        .userAgentSuffix("agent/1").traceContext("parent", "state").build()) {
+        .userAgentSuffix("agent/1").traceContext("parent", "state")
+        .callContextJson("业务-context").build()) {
       assertThrows(ServiceException.class,
           () -> client.createTableReadSessionBuilder(table).build());
       assertThrows(ServiceException.class, () -> client.previewTable(table, null, null, 1));
       assertThrows(ServiceException.class,
           () -> client.createTableWriteSessionBuilder(table).build());
       for (int i = 0; i < 3; i++) {
-        assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state");
+        assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state",
+            encode("业务-context"));
       }
     }
-    try (MaxStorageClient client = builder().userAgentSuffix(null).traceContext(null).build()) {
+    try (MaxStorageClient client = builder().userAgentSuffix(null).traceContext(null)
+        .callContextJson(null).build()) {
       assertThrows(ServiceException.class,
           () -> client.createTableReadSessionBuilder(table).build());
       Headers headers = captured.poll(2, TimeUnit.SECONDS);
       assertNotNull(headers);
       assertNull(headers.getFirst("traceparent"));
       assertNull(headers.getFirst("tracestate"));
+      assertNull(headers.getFirst("odps-call-context"));
       assertFalse(headers.getFirst("User-Agent").contains("agent/1"));
     }
   }
@@ -131,16 +142,18 @@ class StorageAgentTraceTest {
         .withTunnelEndpoint(endpoint).withProject("p")
         .withHttpSettings(HttpSettings.newBuilder().build())
         .withCredentialsProvider(StaticCredentialProvider.of("test-ak", "test-sk"))
-        .withRequestTrace(RequestTrace.of("agent/1", "parent", "state", true))
+        .withRequestTrace(RequestTrace.of("agent/1", "encoded-context", "parent", "state", true, true))
         .withAdditionalHeaderSigner(signedHeaders::putAll).build());
     try {
       assertThrows(ServiceException.class, () -> http.streamUpload("api/storage/v3", "POST",
           Collections.emptyMap(), Collections.emptyMap(),
           RequestBody.create(new byte[] {1}, HttpClient.OCTET_STREAM)));
-      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state");
+      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state",
+          "encoded-context");
       assertEquals("parent", signedHeaders.get("traceparent"));
       assertEquals("state", signedHeaders.get("tracestate"));
       assertTrue(signedHeaders.get("User-Agent").endsWith(" agent/1"));
+      assertEquals("encoded-context", signedHeaders.get("odps-call-context"));
       assertNull(signedHeaders.get("x-odps-call-context"));
     } finally {
       http.shutdown();
@@ -172,12 +185,14 @@ class StorageAgentTraceTest {
         .withTunnelEndpoint(endpoint).withProject("p")
         .withHttpSettings(HttpSettings.newBuilder().build())
         .withCredentialsProvider(StaticCredentialProvider.of("test-ak", "test-sk"))
-        .withRequestTrace(RequestTrace.of("agent/1", "parent", "state", true))
+        .withRequestTrace(RequestTrace.of("agent/1", "encoded-context", "parent", "state", true, true))
         .withRetryHandler(retryHandler).build());
     try {
       http.request("api/storage/v3", "POST", Collections.emptyMap(), null, "{}");
-      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state");
-      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state");
+      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state",
+          "encoded-context");
+      assertTrace(captured.poll(2, TimeUnit.SECONDS), "agent/1", "parent", "state",
+          "encoded-context");
     } finally {
       http.shutdown();
     }
@@ -189,7 +204,7 @@ class StorageAgentTraceTest {
     env.put("MC_USER_AGENT_SUFFIX", "env/1");
     env.put("TRACEPARENT", "env-parent");
     env.put("TRACESTATE", "env-state");
-    env.put("MC_CALL_CONTEXT", "never-send");
+    env.put("MC_CALL_CONTEXT", "environment-context");
     RequestTrace initial = RequestTrace.fromEnvironment(env);
     Map<String, String> output = new HashMap<>();
     output.put("User-Agent", "base");
@@ -197,14 +212,35 @@ class StorageAgentTraceTest {
     assertEquals("base env/1", output.get("User-Agent"));
     assertEquals("env-parent", output.get("traceparent"));
     assertEquals("env-state", output.get("tracestate"));
+    assertEquals(encode("environment-context"), output.get("odps-call-context"));
     assertFalse(output.containsKey("x-odps-call-context"));
+    String canonical = com.aliyun.odps.utils.CredentialUtils.buildCanonicalString(
+        "GET", "/projects/p/tables/t", null, output);
+    Map<String, String> withoutCall = new HashMap<>(output);
+    withoutCall.remove("odps-call-context");
+    assertEquals(canonical, com.aliyun.odps.utils.CredentialUtils.buildCanonicalString(
+        "GET", "/projects/p/tables/t", null, withoutCall));
 
     output.clear();
     output.put("User-Agent", "base");
-    initial.withSuffix(null).withTrace("api-parent", null).apply(output, null, null);
+    initial.withSuffix(null).withTrace("api-parent", null).withCallContextJson("api-context")
+        .apply(output, null, null);
     assertEquals("base", output.get("User-Agent"));
     assertEquals("api-parent", output.get("traceparent"));
+    assertEquals(encode("api-context"), output.get("odps-call-context"));
     assertFalse(output.containsKey("tracestate"));
+
+    output.clear();
+    initial.withCallContextJson(null).apply(output, null, null);
+    assertFalse(output.containsKey("odps-call-context"));
+
+    Map<String, String> rawCall = Collections.singletonMap("ODPS-Call-Context", "raw");
+    output = new HashMap<>(rawCall);
+    initial.apply(output, null, rawCall);
+    assertFalse(output.containsKey("ODPS-Call-Context"));
+    assertFalse(output.containsKey("odps-call-context"));
+    assertEquals("raw", rawCall.get("ODPS-Call-Context"));
+    assertEquals("env-parent", output.get("traceparent"));
 
     Map<String, String> raw = new HashMap<>();
     raw.put("TraceParent", "raw");
@@ -232,7 +268,7 @@ class StorageAgentTraceTest {
     child.environment().put("MC_USER_AGENT_SUFFIX", "env/1");
     child.environment().put("TRACEPARENT", "env-parent");
     child.environment().put("TRACESTATE", "env-state");
-    child.environment().put("MC_CALL_CONTEXT", "never-send");
+    child.environment().put("MC_CALL_CONTEXT", "environment-context");
     child.redirectErrorStream(true);
     Process process = child.start();
     boolean finished = process.waitFor(15, TimeUnit.SECONDS);
@@ -251,6 +287,7 @@ class StorageAgentTraceTest {
       if (!"base env/1".equals(headers.get("User-Agent"))
           || !"env-parent".equals(headers.get("traceparent"))
           || !"env-state".equals(headers.get("tracestate"))
+          || !encode("environment-context").equals(headers.get("odps-call-context"))
           || headers.containsKey("x-odps-call-context")) {
         throw new AssertionError("environment metadata was not applied");
       }
@@ -262,10 +299,10 @@ class StorageAgentTraceTest {
           assertThrows(ServiceException.class,
               () -> client.createTableReadSessionBuilder(table).build());
           test.assertTrace(test.captured.poll(2, TimeUnit.SECONDS), "env/1", "env-parent",
-              "env-state");
+              "env-state", encode("environment-context"));
         }
         try (MaxStorageClient client = test.builder().userAgentSuffix(null).traceContext(null)
-            .build()) {
+            .callContextJson(null).build()) {
           assertThrows(ServiceException.class,
               () -> client.createTableReadSessionBuilder(table).build());
           Headers cleared = test.captured.poll(2, TimeUnit.SECONDS);
@@ -273,6 +310,7 @@ class StorageAgentTraceTest {
           assertFalse(cleared.getFirst("User-Agent").contains("env/1"));
           assertNull(cleared.getFirst("traceparent"));
           assertNull(cleared.getFirst("tracestate"));
+          assertNull(cleared.getFirst("odps-call-context"));
         }
       } finally {
         test.stopServer();

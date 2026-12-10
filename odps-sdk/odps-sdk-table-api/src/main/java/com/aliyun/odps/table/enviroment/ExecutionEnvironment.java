@@ -131,6 +131,9 @@ public abstract class ExecutionEnvironment {
         Odps odps = new Odps(credentials.getAccount());
         RequestTrace trace = settings.getRequestTrace();
         odps.options().setUserAgentSuffix(trace.getSuffix());
+        if (trace.isCallManaged()) {
+            odps.options().setCallContextJson(trace.getCallContextJson());
+        }
         if (trace.isManaged()) {
             odps.options().setTraceContext(trace.getParent(), trace.getState());
         }

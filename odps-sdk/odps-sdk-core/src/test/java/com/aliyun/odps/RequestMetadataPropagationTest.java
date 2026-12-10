@@ -115,7 +115,7 @@ public class RequestMetadataPropagationTest {
   }
 
   @Test
-  public void tunnelDataRequestsOmitBusinessContextWithoutChangingTheOdpsClient()
+  public void tunnelDataRequestsCarryBusinessContextWithoutChangingTheOdpsClient()
       throws Exception {
     Odps odps = RequestMetadataTest.client();
     context(odps, "submit");
@@ -126,7 +126,8 @@ public class RequestMetadataPropagationTest {
     Map<String, String> headers = tunnel.newRestClient("project")
         .buildRequest("/projects/project/instances/instance", "GET", null, null).getHeaders();
 
-    assertFalse(headers.containsKey(RequestMetadataTest.CALL));
+    assertEquals("submit", RequestMetadataTest.business(headers).get("session_id").getAsString());
+    assertFalse(headers.containsKey("x-odps-call-context"));
     assertEquals(RequestMetadataTest.PARENT, headers.get("traceparent"));
     assertTrue(headers.get(Headers.ODPS_USER_AGENT).endsWith(" tunnel-test/1"));
     assertNotNull(headers.get(Headers.AUTHORIZATION));
@@ -135,7 +136,34 @@ public class RequestMetadataPropagationTest {
   }
 
   @Test
-  public void streamUploadSessionDoesNotSendBusinessContext() throws Exception {
+  public void tunnelContextSupportsClearConflictsAndSnapshotIsolation() throws Exception {
+    Odps odps = RequestMetadataTest.client();
+    context(odps, "snapshot");
+    Configuration tunnel = new Configuration(odps);
+    tunnel.setEndpoint(URI.create("http://localhost:8081"));
+    RestClient client = tunnel.newRestClient("project");
+    RestClient streamClient = com.aliyun.odps.tunnel.impl.Util.newRestClient(tunnel,
+        URI.create("http://localhost:8081"));
+    String expected = RequestMetadataTest.headers(odps).get(RequestMetadataTest.CALL);
+    odps.options().setCallContext(null);
+    for (RestClient captured : new RestClient[] {client, streamClient}) {
+      assertEquals(expected, captured.buildRequest("/projects/project", "GET", null, null)
+          .getHeaders().get(RequestMetadataTest.CALL));
+      Map<String, String> raw = Collections.singletonMap("ODPS-Call-Context", "raw");
+      Map<String, String> headers = captured.buildRequest("/projects/project", "GET", null, raw)
+          .getHeaders();
+      assertFalse(headers.containsKey(RequestMetadataTest.CALL));
+      assertFalse(headers.containsKey("ODPS-Call-Context"));
+      assertEquals(RequestMetadataTest.PARENT, headers.get("traceparent"));
+      assertEquals("raw", raw.get("ODPS-Call-Context"));
+    }
+    assertFalse(tunnel.newRestClient("project")
+        .buildRequest("/projects/project", "GET", null, null).getHeaders()
+        .containsKey(RequestMetadataTest.CALL));
+  }
+
+  @Test
+  public void streamUploadSessionSendsBusinessContext() throws Exception {
     try (HeaderServer server = new HeaderServer()) {
       Odps odps = RequestMetadataTest.client();
       context(odps, "stream");
@@ -150,7 +178,9 @@ public class RequestMetadataPropagationTest {
       }
 
       com.sun.net.httpserver.Headers headers = server.takeHeaders();
-      assertNull(headers.getFirst(RequestMetadataTest.CALL));
+      assertEquals(RequestMetadataTest.headers(odps).get(RequestMetadataTest.CALL),
+          headers.getFirst(RequestMetadataTest.CALL));
+      assertNull(headers.getFirst("x-odps-call-context"));
       assertEquals(RequestMetadataTest.PARENT, headers.getFirst("traceparent"));
       assertTrue(headers.getFirst(Headers.USER_AGENT).endsWith(" agent-scope/1"));
       assertNotNull(headers.getFirst(Headers.AUTHORIZATION));
@@ -160,7 +190,7 @@ public class RequestMetadataPropagationTest {
   }
 
   @Test
-  public void storageResultSetInheritsOdpsTraceWithoutBusinessContext() throws Exception {
+  public void storageResultSetInheritsOdpsTraceAndBusinessContext() throws Exception {
     String cp =
         System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
     List<String> command = new ArrayList<>();
@@ -208,7 +238,9 @@ public class RequestMetadataPropagationTest {
 
       requestStorageResultSet(odps);
       com.sun.net.httpserver.Headers headers = server.takeHeaders();
-      assertNull(headers.getFirst(RequestMetadataTest.CALL));
+      assertEquals(RequestMetadataTest.headers(odps).get(RequestMetadataTest.CALL),
+          headers.getFirst(RequestMetadataTest.CALL));
+      assertNull(headers.getFirst("x-odps-call-context"));
       assertEquals(RequestMetadataTest.PARENT, headers.getFirst("traceparent"));
       assertEquals("vendor=value", headers.getFirst("tracestate"));
       assertTrue(headers.getFirst(Headers.USER_AGENT).endsWith(" agent-scope/1"));
@@ -217,6 +249,7 @@ public class RequestMetadataPropagationTest {
           .get("session_id").getAsString());
 
       odps.options().setUserAgentSuffix(null);
+      odps.options().setCallContext(null);
       odps.options().setTraceContext(null);
       requestStorageResultSet(odps);
       headers = server.takeHeaders();
