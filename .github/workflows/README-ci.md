@@ -4,22 +4,30 @@
 project**, on JDK 8 and JDK 21. Keeping the gate credential-free is what lets a pull
 request from a fork be checked at all.
 
-All counts below were measured locally at commit `34e7054c` (0.62.1-public), Maven 3.8.7,
-JDK 8.0.502 and JDK 21.0.12, with no service credentials in the environment.
+Every local row below was measured at commit `34e7054c` (0.62.1-public), Maven 3.8.7,
+JDK 8.0.502 and JDK 21.0.12, with no service credentials in the environment, one Maven process
+at a time. The one exception is the JDK 21 column of "Curated list as shipped": that 51-class
+list was never run locally under JDK 21, it is the JDK 21 lane of the self-check run on the head
+of this PR, where it reported `Tests run: 297, Failures: 0, Errors: 0, Skipped: 0`.
 
 | Step | JDK 8 | JDK 21 |
 | --- | --- | --- |
 | `clean install -DskipTests` (21 reactor modules) | pass, 101 s | pass, 65 s |
 | Full suites of the credential-free modules | pass, 169 s — 101 classes, 561 tests, 0 failures, 0 errors, 9 skipped | pass, 152 s — 100 classes, 560 tests, 0 F, 0 E, 4 skipped |
-| Curated list as shipped (51 classes) | pass, 49 s — 297 tests, 0 F, 0 E, 1 skipped | pass (same list, see below) |
-| Curated list, second run | pass, 48 s — identical class set | — |
-| Curated list of 52 before the two exclusions | pass, 63 s — 52 classes, 302 tests, 0 F, 0 E, 1 skipped | pass, 55 s — 52 classes, 302 tests, 0 F, 0 E, 0 skipped |
-| Same curated list, rerun | pass, 51 s — identical class set | — |
-| A deliberately failing assertion added to the curated list | **fails the step**, 4 s | — |
+| Curated list as shipped (51 classes) | pass — 297 tests, 0 F, 0 E, 1 skipped; three runs, 49 s / 48 s / 48 s, identical class set each time | pass on the runner — 297 tests, 0 F, 0 E, 0 skipped |
+| The 52-class list before the two exclusions | pass, 63 s — 302 tests, 0 F, 0 E, 1 skipped (rerun 51 s) | pass, 55 s — 302 tests, 0 F, 0 E, 0 skipped |
+| A deliberately failing assertion appended to the curated list | **step exits 1** — `Tests run: 3, Failures: 1`, with `GsonTest` still green in the same run (Maven total 11.8 s, reproduced again at 8.0 s) | — |
 
 The one class reported on JDK 8 but not on JDK 21 is
 `com.aliyun.odps.examples.graph.ClassLoaderTest`: it is `@Ignore`d at class level, and
 surefire only writes a report for it under JDK 8. Not a gap in the gate.
+
+The negative control above was run twice. The first attempt looked like a pass-for-the-wrong-
+reason: the step exited 1 but only on `class file has wrong version 65.0, should be 52.0`, because
+a JDK 21 probe had installed class-version-65 artifacts into the shared local repository. That
+number is not quoted anywhere in this file. The figures above come from a run that first rebuilt
+the local artifacts under JDK 8 (exit 0), then reproduced the green baseline (exit 0), and only
+then added the failing assertion.
 
 ## Coverage
 
@@ -115,10 +123,13 @@ it here. Please do not pair a new class with `continue-on-error`, `-DskipTests`,
 - `main.yml`, the tag-triggered release build, passes `-DskipTests`, so artifacts reach
   Maven Central without any test having run in that job. Changing that is a release
   decision, and a PR-time workflow cannot settle it.
-- `codeql.yml` here is widened to the active release lines. That alone will not turn its
-  scheduled runs green: the recent ones fail at "Perform CodeQL Analysis" with
-  *"CodeQL analyses from advanced configurations cannot be processed when the default setup
-  is enabled"*. Someone with admin rights needs to pick one of the two CodeQL setups.
+- `codeql.yml` here is widened to the active release lines, which is necessary but not
+  sufficient for scanning to resume. Two further facts, both read from the API on 2026-12-16:
+  the workflow is currently reported by the API with `state: disabled_inactivity` and its most
+  recent run is dated 2026-11-08, and every scheduled run up to that date failed at
+  "Perform CodeQL Analysis" with *"CodeQL analyses from advanced configurations cannot be
+  processed when the default setup is enabled"*. So an admin needs to both re-enable the workflow
+  and settle which CodeQL setup the repository uses; a PR can do neither.
 - The 62 credential-dependent `odps-sdk-core` classes still have no automated runner in this
   repository. They need a live project, so a scheduled job with credentials is the natural
   home for them; that is outside this change.
