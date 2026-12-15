@@ -1,0 +1,114 @@
+name: CI
+
+# Build and unit tests for every pull request.
+#
+# Scope: only tests that pass without service credentials run here, so the job can
+# gate contributions from forks. Test classes that need a live MaxCompute project are
+# listed in .github/workflows/README-ci.md and stay out on purpose.
+# Nothing in this file skips a test: no -DskipTests, no continue-on-error, no "|| true".
+# A step whose tests fail fails the job.
+
+on:
+  pull_request:
+    branches:
+      - 'release/**'
+      - 'master'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-unit-tests:
+    name: Build + offline unit tests (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Two date/time tests assert an Asia/Shanghai calendar against code that calls
+    # ZoneId.systemDefault(): ArrayRecordTest.testDateZonedDatetimeTransfer (odps-sdk-commons)
+    # and OdpsRecordConverterTest.testCustomOneComplexData (odps-sdk-core). Both pass with
+    # TZ=Asia/Shanghai and fail with TZ=UTC or TZ=America/Los_Angeles, i.e. on a default
+    # GitHub runner. Pinning the zone keeps this gate reproducible; the coupling itself is a
+    # test bug worth fixing separately (see README-ci.md in this directory).
+    env:
+      TZ: Asia/Shanghai
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['8', '21']
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      # Compiles main and test sources of all 21 modules. A broken test file fails here
+      # even if its class is not in the offline lists below.
+      - name: Build every module (tests run in the next steps)
+        shell: bash
+        run: |-
+          # repo.maven.apache.org intermittently answers 429 for BOM imports (seen on the
+          # first run of this branch). Retry the build a bounded number of times so a
+          # transient throttle is not mistaken for a broken build; a real failure still
+          # fails the step after the last attempt. Test steps are never retried.
+          JDK_PROFILE="${{ matrix.java == '21' && '-Pjdk21' || '' }}"
+          ok=0
+          for attempt in 1 2 3 4; do
+            LOG=/tmp/build-${{ matrix.java }}-${attempt}.log
+            mvn -B -ntp clean install -DskipTests -Dgpg.skip=true ${JDK_PROFILE} \
+              > "${LOG}" 2>&1
+            rc=$?
+            cat "${LOG}"
+            if [ "${rc}" -eq 0 ]; then
+              ok=1
+              break
+            fi
+            if ! grep -qE "Could not transfer|could not be resolved|429|Unresolveable build extension" "${LOG}"; then
+              echo "exit ${rc} is not a Maven Central transfer error; giving up without retrying"
+              break
+            fi
+            if [ "${attempt}" -lt 4 ]; then
+              echo "Maven Central throttled on attempt ${attempt} (exit ${rc}); retrying in $((attempt * 60))s"
+              sleep $((attempt * 60))
+            else
+              echo "Maven Central still throttling after ${attempt} attempts"
+            fi
+          done
+          test "${ok}" = 1
+
+      # Modules whose whole suite passes with no credentials.
+      # Measured locally at 34e7054c / JDK 8: 101 classes, 561 tests, 0 failures, 0 errors, 9 skipped.
+      - name: Offline unit tests - modules that pass without credentials
+        shell: bash
+        # One line on purpose: this is the exact command measured locally.
+        run: mvn -B -ntp -pl odps-sdk/odps-sdk-commons,odps-sdk/odps-sdk-simplexml,odps-sdk/odps-arrow-helper,odps-sdk/odps-sdk-storage-api,odps-sdk/odps-sdk-table-api,odps-sdk/odps-sdk-udf,odps-sdk/odps-sdk-mapred,odps-sdk/odps-sdk-graph,odps-sdk/odps-lot-proto,odps-sdk/odps-sdk-lot,odps-sdk/odps-sdk-volumefs,odps-sdk-impl/odps-mapred-bridge,odps-sdk-impl/odps-graph-local,odps-sdk-impl/odps-udf-local,odps-sdk-impl/odps-udf-example test ${{ matrix.java == '21' && '-Pjdk21 -DargLine=--add-opens=java.base/java.nio=ALL-UNNAMED' || '' }}
+
+      # odps-sdk-core has 119 test classes; 62 of them stop with
+      # "AccessId should not be empty" when no project credentials are configured.
+      # The 51 classes listed below are the ones measured to pass offline AND to be stable
+      # across repeated runs. Two classes that do pass offline are deliberately left out:
+      # UpsertStreamImplReproTest fails an assertion that has nothing to do with credentials,
+      # and UpsertProxyAuthTest drives a local proxy and polls a bounded counter, so its timing
+      # follows runner load: green in five serialized local runs and six of seven runner lanes,
+      # timed out once at 20.6 s on a run where the other lane passed it in 0.7 s. Both need
+      # their own fixes; see README-ci.md, which lists the readings step by step.
+      # Measured locally at 34e7054c / JDK 8: 51 classes, 297 tests, 0 failures, 0 errors, 1 skipped.
+      # Keep this list explicit: a class that is neither listed nor documented in
+      # README-ci.md is silently not gated, which is how test files end up never running.
+      - name: Offline unit tests - curated odps-sdk-core list
+        shell: bash
+        run: |-
+          CORE_TESTS="\
+          com.aliyun.odps.CreateProjectParamTest,com.aliyun.odps.InfQuotaTest,com.aliyun.odps.InfQuotasHttpTest,com.aliyun.odps.InstanceWaitForTerminatedInterruptTest,com.aliyun.odps.LegacyEnvironmentIsolationTest,com.aliyun.odps.ListIteratorTest,com.aliyun.odps.ProxyConfigCredentialTest,com.aliyun.odps.QuotaUsageHttpTest,com.aliyun.odps.RequestMetadataEnvironmentTest,com.aliyun.odps.RequestMetadataPropagationTest,com.aliyun.odps.RequestMetadataTest,com.aliyun.odps.ResourceUploadBoundaryTest,com.aliyun.odps.StorageTierInfoTest,com.aliyun.odps.TableSchemaTest,com.aliyun.odps.TaskTest,com.aliyun.odps.UserAgentSuffixTest,com.aliyun.odps.account.AliyunAccountTest,com.aliyun.odps.account.AppAccountTest,com.aliyun.odps.account.SecurityUtilsTest,com.aliyun.odps.account.StsAccountTest,com.aliyun.odps.commons.proto.ProtobufRecordStreamCloseTest,com.aliyun.odps.commons.proto.ProtobufRecordStreamTruncationTest,com.aliyun.odps.commons.proto.ProtobufRecordStreamVectorDimensionTest,com.aliyun.odps.commons.transport.DefaultTransportErrorResponseTest,com.aliyun.odps.commons.transport.ProxyAuthenticatorEgressTest,com.aliyun.odps.commons.transport.RequestTest,com.aliyun.odps.commons.util.RetryStrategyTest,com.aliyun.odps.commons.util.SvnRevisionUtilsTest,com.aliyun.odps.data.DefaultRecordReaderTest,com.aliyun.odps.data.JsonValueTest,com.aliyun.odps.data.converter.OdpsRecordConverterTest,com.aliyun.odps.data.converter.ParserTest,com.aliyun.odps.data.expression.TruncTimeTest,com.aliyun.odps.rest.ResourceBuilderTest,com.aliyun.odps.rest.RestClientErrorStreamTest,com.aliyun.odps.rest.RestErrorResponseRequestIdTest,com.aliyun.odps.rest.RestMockTest,com.aliyun.odps.security.PermissionDescTest,com.aliyun.odps.sqa.SQLExecutorPoolOfflineTest,com.aliyun.odps.sqa.commandapi.utils.SqlParseUtilTest,com.aliyun.odps.tunnel.hasher.TypeHasherTest,com.aliyun.odps.tunnel.impl.StreamUploadSessionImplTest,com.aliyun.odps.tunnel.impl.UpsertStreamRetryTest,com.aliyun.odps.tunnel.io.ArrowTunnelBufferedReaderCloseTest,com.aliyun.odps.tunnel.io.DependencyCompatibilityTest,com.aliyun.odps.tunnel.io.ProtobufRecordStreamVectorTest,com.aliyun.odps.tunnel.io.TunnelBufferedReaderCloseTest,com.aliyun.odps.tunnel.io.TunnelRetryHandlerTest,com.aliyun.odps.utils.GsonTest,com.aliyun.odps.utils.NameSpaceSchemaUtilsTest,com.aliyun.odps.utils.TagUtilsTest"
+          mvn -B -ntp -pl odps-sdk/odps-sdk-core test \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            "-Dtest=${CORE_TESTS}" \
+            ${{ matrix.java == '21' && '-Pjdk21 -DargLine=--add-opens=java.base/java.nio=ALL-UNNAMED' || '' }}
