@@ -2,7 +2,6 @@ package com.aliyun.odps.tunnel.impl;
 
 import com.aliyun.odps.Odps;
 import com.aliyun.odps.account.AliyunAccount;
-import com.aliyun.odps.commons.transport.HttpStatus;
 import com.aliyun.odps.data.Record;
 import com.aliyun.odps.rest.RestClient;
 import com.aliyun.odps.tunnel.Configuration;
@@ -39,6 +38,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -47,12 +47,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Locks the behaviour of a client-side upsert flush timeout: it is a local failure and is
+ * reported as such instead of being replayed as a server error.
+ *
+ * <p>A stalled request-body write used to be dressed up as {@code HTTP 500}, which put it on the
+ * {@code ExponentialWaitRetryPolicy} path (up to 7 replays, ~127 s of backoff) for a condition the
+ * server never signalled. The status was dropped so the timeout now falls through to the default
+ * policy and surfaces on the first failure, and this case pins that decision.
+ */
 public class UpsertStreamImplReproTest {
 
   private static final int SOCKET_TIMEOUT_SECONDS = 5;
 
-  @Test
-  public void flushRetriesWhenServerStopsReadingRequestBody() throws Exception {
+  @Test(timeout = 30000)
+  public void flushFailsFastWhenWriteTimesOutLocally() throws Exception {
     try (SessionServer server = new SessionServer()) {
       server.start();
 
@@ -86,22 +95,25 @@ public class UpsertStreamImplReproTest {
         stalledChannel.runScheduledPendingTasks();
         stalledChannel.runPendingTasks();
 
-        waitForWriteAttempts(writeAttempts, 2);
-        flushFuture.get(5, TimeUnit.SECONDS);
+        // Nothing here prevents a replay: the pool below answers a second write with a real
+        // 200, so "no retry happened" is an observation, not a tautology.
+        TunnelException failure = flushFailure(flushFuture);
 
+        Assert.assertEquals(
+            TunnelConstants.UPSERT_FLUSH_WRITE_TIMEOUT, failure.getErrorCode());
+        Assert.assertTrue(failure.getMessage().contains("Flush write timed out"));
+        Assert.assertTrue(failure.getMessage().contains("stopped reading the request body"));
+        // A local timeout must not claim a server status, otherwise it re-enters the
+        // server-error retry policy.
+        Assert.assertNull("local timeout reported an HTTP status: " + failure.getStatus(),
+            failure.getStatus());
+
+        // one write went out and nothing was retried
+        Assert.assertEquals("write attempts: " + writeAttempts.get(),
+            1, writeAttempts.get());
+        Assert.assertEquals("retry logs: " + retryLogs.get(), 0, retryLogs.get());
+        Assert.assertNull("retry logger saw: " + retryError.get(), retryError.get());
         Assert.assertEquals(1, server.getSessionRequestCount());
-        Assert.assertEquals(2, writeAttempts.get());
-        Assert.assertEquals(1, retryLogs.get());
-        Assert.assertTrue(retryError.get() instanceof TunnelException);
-
-        TunnelException retryException = (TunnelException) retryError.get();
-        Assert.assertEquals(
-            Integer.valueOf(HttpStatus.INTERNAL_SERVER_ERROR), retryException.getStatus());
-        Assert.assertEquals(
-            TunnelConstants.UPSERT_FLUSH_WRITE_TIMEOUT, retryException.getErrorCode());
-        Assert.assertTrue(retryException.getMessage().contains("Flush write timed out"));
-        Assert.assertTrue(
-            retryException.getMessage().contains("stopped reading the request body"));
       } finally {
         if (flushFuture != null) {
           flushFuture.cancel(true);
@@ -114,6 +126,19 @@ public class UpsertStreamImplReproTest {
         session.close();
       }
     }
+  }
+
+  /** Unwraps the {@code TunnelException} that {@code flush()} threw on the worker thread. */
+  private static TunnelException flushFailure(Future<Void> flushFuture) throws Exception {
+    try {
+      flushFuture.get(5, TimeUnit.SECONDS);
+    } catch (ExecutionException e) {
+      Assert.assertTrue("unexpected flush failure: " + e.getCause(),
+          e.getCause() instanceof TunnelException);
+      return (TunnelException) e.getCause();
+    }
+    Assert.fail("flush succeeded but was expected to time out");
+    return null;
   }
 
   private static UpsertSessionImpl newSession(
@@ -182,15 +207,6 @@ public class UpsertStreamImplReproTest {
     response.headers().set(HttpHeaders.HEADER_ODPS_REQUEST_ID, "retry-success");
     response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
     return response;
-  }
-
-  private static void waitForWriteAttempts(AtomicInteger writeAttempts, int expected)
-      throws InterruptedException {
-    long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(5);
-    while (writeAttempts.get() < expected && System.currentTimeMillis() < deadline) {
-      Thread.sleep(10);
-    }
-    Assert.assertTrue("write attempts: " + writeAttempts.get(), writeAttempts.get() >= expected);
   }
 
   private static final class SessionServer implements Closeable {
