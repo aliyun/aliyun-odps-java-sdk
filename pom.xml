@@ -537,7 +537,8 @@
                         <artifactSet>
                             <includes>
                                 <include>com.google.protobuf:protobuf-java:jar:</include>
-                                <include>com.google.guava:guava-java:jar:</include>
+                                <include>com.google.guava:guava:jar:</include>
+                                <include>com.google.guava:failureaccess:jar:</include>
                                 <include>org.apache.arrow:arrow-vector:jar:</include>
                                 <include>org.apache.arrow:arrow-format:jar:</include>
                                 <include>org.apache.arrow:arrow-memory-core:jar:</include>
@@ -548,6 +549,18 @@
                                 <include>org.antlr:antlr4-runtime:jar:</include>
                             </includes>
                         </artifactSet>
+                        <filters>
+                            <filter>
+                                <!-- guava and failureaccess are Multi-Release jars carrying a
+                                     module-info under META-INF/versions/9. Once their packages are
+                                     relocated that descriptor names packages this jar no longer
+                                     contains, so it is dropped instead of being merged. -->
+                                <artifact>com.google.guava:*</artifact>
+                                <excludes>
+                                    <exclude>META-INF/versions/**</exclude>
+                                </excludes>
+                            </filter>
+                        </filters>
                         <relocations>
                             <relocation>
                                 <pattern>com.google.protobuf</pattern>
@@ -555,9 +568,12 @@
                                 </shadedPattern>
                             </relocation>
                             <relocation>
-                                <pattern>com.google.guava</pattern>
-                                <shadedPattern>com.aliyun.odps.thirdparty.com.google.guava
-                                </shadedPattern>
+                                <pattern>com.google.common</pattern>
+                                <shadedPattern>com.aliyun.odps.thirdparty.com.google.common</shadedPattern>
+                            </relocation>
+                            <relocation>
+                                <pattern>com.google.thirdparty</pattern>
+                                <shadedPattern>com.aliyun.odps.thirdparty.com.google.thirdparty</shadedPattern>
                             </relocation>
                             <relocation>
                                 <pattern>org.apache.arrow</pattern>
