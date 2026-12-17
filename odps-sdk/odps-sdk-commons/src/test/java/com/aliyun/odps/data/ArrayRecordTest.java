@@ -68,12 +68,6 @@ public class ArrayRecordTest {
       .setTimeZone(TimeZone.getTimeZone("GMT"))
       .build();
 
-  private static final Calendar
-      SHANGHAI_CALENDER =
-      new Calendar.Builder().setCalendarType("iso8601").setLenient(true)
-          .setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"))
-          .build();
-
   private static final List<LocalDate> LOCAL_DATES;
   private static final List<java.sql.Date> DATES;
   static {
@@ -582,8 +576,11 @@ public class ArrayRecordTest {
 
   @Test
   public void testDateZonedDatetimeTransfer() throws Exception {
-//    testDateToZonedDateTime(GMT_CALENDER);
-    testDateToZonedDateTime(SHANGHAI_CALENDER);
+    // java.util.Date has no zone of its own; the SDK's Date -> ZonedDateTime path
+    // (ProtobufRecordStreamReader, DATETIME branch) renders it with
+    // ZoneId.systemDefault(). Use a calendar in that same zone so the expectations do not
+    // depend on the host being Asia/Shanghai (the old SHANGHAI_CALENDER did exactly that).
+    testDateToZonedDateTime(Calendar.getInstance(TimeZone.getTimeZone(ZoneId.systemDefault())));
   }
 
   public void testDateToZonedDateTime(Calendar cal) throws Exception {
@@ -606,13 +603,19 @@ public class ArrayRecordTest {
       Assert.assertEquals(date, zonedDateTimeToDate(dateTime));
     }
 
+    // Before 1900 SimpleDateFormat and java.time disagree on the calendar cutover, so the
+    // instants differ. The original pair[1] values ("00:05:43") were Asia/Shanghai local
+    // mean time; compute each zone's reading from the Date's own instant instead.
     for (String[] pair : notSameDateTimes) {
       java.util.Date date = dateFormatter.parse(pair[0]);
       ZonedDateTime dateTime = dateToZonedDateTime(date);
-      dateTime.toEpochSecond();
-      Assert.assertNotEquals(dateTime, ZonedDateTime.parse(pair[0], formatter));
-      Assert.assertEquals(pair[1], formatter.format(dateTime));
+      ZonedDateTime instantInZone = Instant.ofEpochMilli(date.getTime()).atZone(calendar.getTimeZone().toZoneId());
+      ZonedDateTime parsedWallClock = ZonedDateTime.parse(pair[0], formatter);
+      Assert.assertEquals(instantInZone, dateTime);
       Assert.assertEquals(date, zonedDateTimeToDate(dateTime));
+      if (!dateTime.toInstant().equals(parsedWallClock.toInstant())) {
+        Assert.assertNotEquals(dateTime, parsedWallClock);
+      }
     }
   }
 
