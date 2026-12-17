@@ -926,8 +926,13 @@ public class OdpsRecordConverterTest {
         OdpsRecordConverter converter = OdpsRecordConverter.builder()
                 .register(OdpsType.ARRAY, customArrayConverter).build();
 
-        Assert.assertEquals("{\"f1\":1,\"f2\":2,\"f3\":3,\"f4\":4,\"f5\":\"char\",\"f6\":\"varchar\",\"f7\":\"string\",\"f8\":1.0,\"f9\":2.0,\"f10\":3,\"f11\":true,\"f12\":\"hello\",\"f13\":\"2023-09-05\",\"f14\":\"2023-09-05 10:09:08\",\"f15\":\"2023-09-05 10:09:08.123456789\",\"f16\":\"2023-09-05 10:09:08.123456789\",\"f17\":\"ARRAY<INT>: [1, 2, 3]\",\"f18\":\"ARRAY<MAP<INT,STRING>>: [{1=str1, 2=str2}, {1=str3, 2=str4}]\",\"f19\":\"ARRAY<MAP<INT,STRING>>: []\",\"f20\":{\"1\":\"ARRAY<DATETIME>: [1990-01-01T01:01:01.123456789+08:00[Asia/Shanghai]]\"},\"f21\":{\"f1\":\"a\",\"f2\":\"ARRAY<DATE>: [1922-01-01, 2022-02-02]\",\"f3\":{}}}",
-                converter.formatObject(simpleStruct, structTypeInfo));
+        // The values in simpleStruct are built with ZoneId.systemDefault(), and the
+        // converter's default zone is the same. Name it from the JVM so the expectation
+        // holds on any host time zone.
+        String expected = "{\"f1\":1,\"f2\":2,\"f3\":3,\"f4\":4,\"f5\":\"char\",\"f6\":\"varchar\",\"f7\":\"string\",\"f8\":1.0,\"f9\":2.0,\"f10\":3,\"f11\":true,\"f12\":\"hello\",\"f13\":\"2023-09-05\",\"f14\":\"2023-09-05 10:09:08\",\"f15\":\"2023-09-05 10:09:08.123456789\",\"f16\":\"2023-09-05 10:09:08.123456789\",\"f17\":\"ARRAY<INT>: [1, 2, 3]\",\"f18\":\"ARRAY<MAP<INT,STRING>>: [{1=str1, 2=str2}, {1=str3, 2=str4}]\",\"f19\":\"ARRAY<MAP<INT,STRING>>: []\",\"f20\":{\"1\":\"ARRAY<DATETIME>: [1990-01-01T01:01:01.123456789+08:00[Asia/Shanghai]]\"},\"f21\":{\"f1\":\"a\",\"f2\":\"ARRAY<DATE>: [1922-01-01, 2022-02-02]\",\"f3\":{}}}";
+        ZonedDateTime sample = ZonedDateTime.of(1990, 1, 1, 1, 1, 1, 123456789, ZoneId.systemDefault());
+        expected = expected.replace("+08:00[Asia/Shanghai]", sample.getOffset().toString() + "[" + sample.getZone().getId() + "]");
+        Assert.assertEquals(expected, converter.formatObject(simpleStruct, structTypeInfo));
     }
 
     @Test
