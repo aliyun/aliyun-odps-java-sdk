@@ -966,6 +966,7 @@ public class TableTest extends TestBase {
 
     Map<String, String> hints = new HashMap<>();
     hints.put("odps.sql.type.system.odps2", "true");
+    hints.put("odps.table.append2.enable", "true");
     hints.put("odps.sql.type.vector.enable", "true");
     hints.put("odps.sql.executionengine.enable.columnar.complex.type", "true");
     hints.put("odps.optimizer.cbo.rule.filter.black", "vr,re");
